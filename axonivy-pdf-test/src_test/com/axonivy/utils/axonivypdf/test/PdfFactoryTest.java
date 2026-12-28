@@ -32,7 +32,7 @@ public class PdfFactoryTest {
 
   @Test
   void testGetCallsLoadLicenseAndReturnsValue() throws Exception {
-    withMockedLicense((stream, mockedThirdParty, mockedLicenseConstructor) -> {
+    withMockedLicense((_, _, _) -> {
       Supplier<String> supplier = () -> "HelloWorld";
       String result = PdfFactory.get(supplier);
       assertEquals("HelloWorld", result);
@@ -41,7 +41,7 @@ public class PdfFactoryTest {
 
   @Test
   void testRunCallsLoadLicenseAndExecutesRunnable() throws Exception {
-    withMockedLicense((stream, mockedThirdParty, mockedLicenseConstructor) -> {
+    withMockedLicense((_, _, _) -> {
       final boolean[] executed = {false};
       Runnable runnable = () -> executed[0] = true;
       PdfFactory.run(runnable);
@@ -61,7 +61,7 @@ public class PdfFactoryTest {
       InputStream dummyStream = mock(InputStream.class);
       mockedThirdParty.when(ThirdPartyLicenses::getDocumentFactoryLicense).thenReturn(dummyStream);
       try (MockedConstruction<License> mockedLicenseConstructor = Mockito.mockConstruction(License.class,
-          (mock, context) -> doNothing().when(mock).setLicense(any(InputStream.class)))) {
+          (mock, _) -> doNothing().when(mock).setLicense(any(InputStream.class)))) {
         logic.run(dummyStream, mockedThirdParty, mockedLicenseConstructor);
       }
     }
