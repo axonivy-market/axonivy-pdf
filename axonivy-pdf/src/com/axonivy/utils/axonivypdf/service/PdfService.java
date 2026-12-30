@@ -12,6 +12,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -92,6 +95,8 @@ public class PdfService {
   private static final String SPLIT_PAGE_ZIP_NAME_PATTERN = "%s_split_zipped" + FileExtension.ZIP.getExtension();
   private static final String RANGE_SPLIT_FILE_NAME_PATTERN = "%s_page_%d_to_%d" + FileExtension.PDF.getExtension();
   private static final String FILE_NAME_WITH_WATERMARK_PATTERN = "%s_with_watermark" + FileExtension.PDF.getExtension();
+  private static final Set<String> ALLOWED_IMAGE_EXTENSIONS =
+      Set.of(FileExtension.JPG.getExtension(), FileExtension.JPEG.getExtension(), FileExtension.PNG.getExtension());
 
   public DefaultStreamedContent addHeader(UploadedFile uploadedFile, String headerText) {
     return PdfFactory.get(() -> {
@@ -343,8 +348,8 @@ public class PdfService {
 
         try (ByteArrayOutputStream imageStream = new ByteArrayOutputStream()) {
           image.save(imageStream, ImageFormat.Png);
-          Path imageFile = tempDir.resolve(String.format(IMAGE_NAME_PATTERN,
-              StringUtils.substringBeforeLast(originalFileName, DOT), pageCount, imageCount));
+          Path imageFile = resolveInDir(tempDir,
+              String.format(IMAGE_NAME_PATTERN, getBaseName(originalFileName, "image"), pageCount, imageCount));
           Files.write(imageFile, imageStream.toByteArray());
           imageCount++;
         }
@@ -410,6 +415,9 @@ public class PdfService {
 
   public DefaultStreamedContent convertPdfToImagesZip(Document pdfDocument, String originalFileName, String extension)
       throws IOException {
+    if (extension == null || !ALLOWED_IMAGE_EXTENSIONS.contains(extension.toLowerCase(Locale.ROOT))) {
+      throw new AxonivyPdfException("Unsupported image extension: " + extension);
+    }
     Path tempDir = Files.createTempDirectory(TEMP_ZIP_FILE_NAME);
     int pageCount = 1;
     for (Page pdfPage : pdfDocument.getPages()) {
@@ -418,8 +426,8 @@ public class PdfService {
       try (ByteArrayOutputStream imageStream = new ByteArrayOutputStream()) {
         jpegDevice.process(pdfPage, imageStream);
 
-        Path imageFile = tempDir.resolve(String.format(SPLIT_PAGE_NAME_PATTERN + extension,
-            StringUtils.substringBeforeLast(originalFileName, DOT), pageCount));
+        Path imageFile = resolveInDir(tempDir,
+            String.format(SPLIT_PAGE_NAME_PATTERN + extension, getBaseName(originalFileName, "image"), pageCount));
         Files.write(imageFile, imageStream.toByteArray());
       }
 
@@ -576,8 +584,8 @@ public class PdfService {
       Document newDoc = new Document();
       newDoc.getPages().add(pdfPage);
 
-      Path pageFile = tempDir.resolve(String.format(SPLIT_PAGE_NAME_PATTERN + FileExtension.PDF.getExtension(),
-          StringUtils.substringBeforeLast(originalFileName, DOT), pageCount));
+      Path pageFile = resolveInDir(tempDir, String.format(SPLIT_PAGE_NAME_PATTERN + FileExtension.PDF.getExtension(),
+          getBaseName(originalFileName, "page"), pageCount));
       newDoc.save(pageFile.toString());
       newDoc.close();
       pageCount++;
@@ -639,9 +647,27 @@ public class PdfService {
         .stream(() -> new ByteArrayInputStream(byteContent)).build();
   }
 
+  private Path resolveInDir(Path dir, String fileName) {
+    Path base = dir.toAbsolutePath().normalize();
+    Path target = base.resolve(fileName).normalize();
+    if (!target.startsWith(base) || !Objects.equals(target.getParent(), base)) {
+      throw new AxonivyPdfException("Invalid file path: " + fileName);
+    }
+    return target;
+  }
+
   private String getBaseName(String originalFileName, String substitudeName) {
-    return StringUtils.isNotBlank(originalFileName) ? StringUtils.substringBeforeLast(originalFileName, DOT)
-        : substitudeName;
+    if (StringUtils.isBlank(originalFileName)) {
+      return substitudeName;
+    }
+    int lastSlash = Math.max(originalFileName.lastIndexOf('/'), originalFileName.lastIndexOf('\\'));
+    String name = lastSlash >= 0 ? originalFileName.substring(lastSlash + 1) : originalFileName;
+    name = name.replaceAll("[\\x00-\\x1F\\x7F]", "");
+    String stem = name.contains(DOT) ? StringUtils.substringBeforeLast(name, DOT) : name;
+    if (StringUtils.isBlank(stem) || DOT.equals(stem) || "..".equals(stem)) {
+      return substitudeName;
+    }
+    return stem;
   }
 
   private String updateFileWithPdfExtension(String originalFileName) {
