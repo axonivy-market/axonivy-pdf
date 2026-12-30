@@ -3,6 +3,7 @@ package com.axonivy.utils.axonivypdf.test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -16,6 +17,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -24,6 +28,7 @@ import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.primefaces.model.DefaultStreamedContent;
 import org.primefaces.model.file.UploadedFile;
 import org.primefaces.model.file.UploadedFiles;
@@ -40,6 +45,7 @@ import com.aspose.pdf.TextAbsorber;
 import com.aspose.pdf.TextFragment;
 import com.aspose.pdf.TextFragmentAbsorber;
 import com.axonivy.utils.axonivypdf.enums.TextExtractType;
+import com.axonivy.utils.axonivypdf.exception.AxonivyPdfException;
 import com.axonivy.utils.axonivypdf.service.PdfService;
 
 import ch.ivyteam.ivy.environment.Ivy;
@@ -492,6 +498,7 @@ public class PdfServiceTest {
     assertEquals(pageCount, imageFileCount, "Number of images in ZIP must equal number of pages in PDF");
   }
 
+  @Test
   void testHandleSplitIntoSinglePages() throws Exception {
     UploadedFile uploadedFile = mockFile("a.pdf", createMockPdfWithTwoPages());
     String originalFileName = uploadedFile.getFileName();
@@ -531,5 +538,59 @@ public class PdfServiceTest {
         assertTrue(zipBytes.length > 0, "ZIP content should not be empty");
       }
     }
+  }
+
+  @Test
+  void testPathTraversalFilenamesAreSanitized(@TempDir Path externalDir) throws Exception {
+    byte[] pdfWithImages = createMockPdfWithImages();
+    byte[] pdfTwoPages = createMockPdfWithTwoPages();
+    String absoluteTarget = externalDir.resolve("x.pdf").toString();
+
+    for (String maliciousName : List.of("../x.pdf", "../../x", "..\\x.pdf", absoluteTarget)) {
+      List<String> imageEntries = readZipEntries(pdfService.extractImagesFromPdf(mockFile(maliciousName, pdfWithImages)));
+      assertFalse(imageEntries.isEmpty());
+      assertTrue(imageEntries.stream().allMatch(name -> name.startsWith("x_page_")));
+
+      try (Document doc = new Document(pdfTwoPages)) {
+        List<String> jpgEntries = readZipEntries(pdfService.convertPdfToImagesZip(doc, maliciousName, ".jpg"));
+        assertEquals(2, jpgEntries.size());
+        assertTrue(jpgEntries.stream().allMatch(name -> name.startsWith("x_page_")));
+      }
+
+      try (Document doc = new Document(pdfTwoPages)) {
+        List<String> splitEntries = readZipEntries(pdfService.handleSplitIntoSinglePages(doc, maliciousName));
+        assertEquals(2, splitEntries.size());
+        assertTrue(splitEntries.stream().allMatch(name -> name.startsWith("x_page_")));
+      }
+    }
+
+    List<String> dotDotEntries = readZipEntries(pdfService.extractImagesFromPdf(mockFile("..", pdfWithImages)));
+    assertFalse(dotDotEntries.isEmpty());
+    assertTrue(dotDotEntries.stream().noneMatch(name -> name.startsWith(".")));
+
+    try (var files = Files.list(externalDir)) {
+      assertEquals(0, files.count(), "No files should be written outside tempDir");
+    }
+  }
+
+  @Test
+  void testConvertPdfToImagesZipRejectsUnsupportedExtension() throws Exception {
+    byte[] pdfTwoPages = createMockPdfWithTwoPages();
+    for (String badExtension : List.of(".jsp", "/../../x.png")) {
+      try (Document doc = new Document(pdfTwoPages)) {
+        assertThrows(AxonivyPdfException.class, () -> pdfService.convertPdfToImagesZip(doc, "a.pdf", badExtension));
+      }
+    }
+  }
+
+  private List<String> readZipEntries(DefaultStreamedContent zip) throws IOException {
+    List<String> entries = new ArrayList<>();
+    try (ZipInputStream zis = new ZipInputStream(zip.getStream().get())) {
+      ZipEntry entry;
+      while ((entry = zis.getNextEntry()) != null) {
+        entries.add(entry.getName());
+      }
+    }
+    return entries;
   }
 }
